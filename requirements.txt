@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+pydantic
+psycopg[binary]
+google-genai
+sentry-sdk[google-genai]
+python-dotenv

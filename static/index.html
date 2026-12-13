@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QueryDoctor AI — PostgreSQL Performance &amp; Sentry Agent Tracing</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #111622;
+      --panel-alt: #161d2d;
+      --border: #232d42;
+      --text: #e6edf7;
+      --muted: #8b98b1;
+      --accent: #38bdf8;
+      --accent-dim: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --green-dim: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-dim: rgba(251, 191, 36, 0.14);
+      --red: #f87171;
+      --red-dim: rgba(248, 113, 113, 0.14);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-family: var(--mono);
+      font-size: 14px;
+      color: #fff;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .header-controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--panel-alt);
+      color: var(--muted);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.ok { background: var(--green); }
+    .dot.warn { background: var(--amber); }
+
+    .mode-toggle {
+      display: inline-flex;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+
+    .mode-btn.active-v1 {
+      background: var(--amber-dim);
+      color: var(--amber);
+    }
+
+    .mode-btn.active-v2 {
+      background: var(--green-dim);
+      color: var(--green);
+    }
+
+    .btn-secondary {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn-secondary:hover { border-color: var(--accent); }
+
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.35fr 0.95fr;
+      min-height: 0;
+    }
+
+    .chat-pane {
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--border);
+      min-height: 0;
+    }
+
+    .samples-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(17, 22, 34, 0.6);
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+
+    .samples-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .sample-chip {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .sample-chip:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .msg {
+      max-width: 92%;
+      padding: 12px 14px;
+      border-radius: 10px;
+      font-size: 14px;
+      line-height: 1.55;
+      border: 1px solid var(--border);
+    }
+
+    .msg.user {
+      align-self: flex-end;
+      background: var(--accent-dim);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+
+    .msg.assistant {
+      align-self: flex-start;
+      background: var(--panel);
+      width: 100%;
+    }
+
+    .msg-meta {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      font-family: var(--mono);
+    }
+
+    .msg pre {
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      margin: 8px 0;
+    }
+
+    .msg code {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .msg pre code { background: transparent; padding: 0; }
+
+    .composer {
+      padding: 14px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      gap: 10px;
+      align-items: flex-end;
+      flex-shrink: 0;
+    }
+
+    textarea {
+      flex: 1;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--sans);
+      font-size: 13.5px;
+      resize: none;
+      min-height: 46px;
+      max-height: 140px;
+      outline: none;
+    }
+    textarea:focus { border-color: var(--accent); }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #06121e;
+      border: none;
+      border-radius: 8px;
+      padding: 11px 18px;
+      font-weight: 600;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn-primary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .inspector-pane {
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      background: #0d111a;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .metric-box {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+
+    .metric-label {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .metric-value {
+      font-family: var(--mono);
+      font-size: 18px;
+      font-weight: 700;
+      margin-top: 4px;
+    }
+
+    .metric-value.slow { color: var(--amber); }
+    .metric-value.fast { color: var(--green); }
+
+    .sql-box {
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--green);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .trace-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .trace-item {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 12px;
+    }
+
+    .trace-top {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      margin-bottom: 4px;
+    }
+
+    .badge-ok { color: var(--green); }
+    .badge-err { color: var(--red); }
+
+    .empty-state {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 960px) {
+      main { grid-template-columns: 1fr; }
+      .inspector-pane { border-top: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">QD</div>
+      <div>
+        <h1>QueryDoctor AI</h1>
+        <p>PostgreSQL EXPLAIN Diagnostics &amp; Sentry Agent Tracing</p>
+      </div>
+    </div>
+
+    <div class="header-controls">
+      <span class="pill" id="db-pill"><span class="dot" id="db-dot"></span><span id="db-text">DB: checking...</span></span>
+      <span class="pill" id="gemini-pill"><span class="dot" id="gemini-dot"></span><span id="gemini-text">Gemini: checking...</span></span>
+      <span class="pill" id="sentry-pill"><span class="dot" id="sentry-dot"></span><span id="sentry-text">Sentry: checking...</span></span>
+
+      <div class="mode-toggle" title="Toggle between unoptimized v1 and optimized v2">
+        <button class="mode-btn" id="btn-v1" onclick="setMode('v1')">v1</button>
+        <button class="mode-btn" id="btn-v2" onclick="setMode('v2')">v2</button>
+      </div>
+
+      <span class="pill" id="session-pill" style="font-family: var(--mono);">session: ...</span>
+      <button class="btn-secondary" onclick="newSession()">New Session</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="chat-pane">
+      <div class="samples-bar">
+        <span class="samples-label">Sample Slow Queries:</span>
+        <button class="sample-chip" onclick="useSample(0)">Customer + Status Filter</button>
+        <button class="sample-chip" onclick="useSample(1)">Orders + Items Join</button>
+        <button class="sample-chip" onclick="useSample(2)">Pending High-Value Orders</button>
+      </div>
+
+      <div class="messages" id="messages">
+        <div class="msg assistant">
+          <div class="msg-meta">QueryDoctor AI &bull; Ready</div>
+          Paste a slow PostgreSQL query against <code>orders</code> (50k rows) or <code>order_items</code> (100k rows), or pick a sample above. I will inspect the schema, run <code>EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)</code>, propose a composite index, and verify the speedup inside a rolled-back transaction.
+        </div>
+      </div>
+
+      <div class="composer">
+        <textarea id="prompt-input" rows="2" placeholder="Ask QueryDoctor AI to diagnose a slow SQL query or follow up in this session..."></textarea>
+        <button class="btn-primary" id="send-btn" onclick="sendMessage()">Analyze</button>
+      </div>
+    </section>
+
+    <aside class="inspector-pane">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">EXPLAIN Plan Metrics</span>
+          <span class="pill" id="mode-badge" style="font-family: var(--mono);">mode: v1</span>
+        </div>
+        <div class="metrics-grid" id="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-label">Baseline Execution</div>
+            <div class="metric-value slow" id="m-baseline-ms">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">After Index (Rolled Back)</div>
+            <div class="metric-value fast" id="m-verified-ms">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Baseline Scan</div>
+            <div class="metric-value" style="font-size: 13px;" id="m-baseline-scan">--</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Verified Scan</div>
+            <div class="metric-value" style="font-size: 13px;" id="m-verified-scan">--</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Recommended CREATE INDEX SQL</span>
+          <button class="btn-secondary" id="copy-sql-btn" onclick="copyIndexSql()">Copy SQL</button>
+        </div>
+        <div class="sql-box" id="recommended-sql">-- Run a query diagnosis to generate an index recommendation --</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Tool Execution Trace</span>
+        </div>
+        <div class="trace-list" id="trace-list">
+          <div class="empty-state">No tool calls recorded in this turn yet.</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const SAMPLES = [
+      "Why is this query slow? SELECT id, total_amount, created_at FROM orders WHERE customer_id = 42 AND status = 'shipped' ORDER BY created_at DESC;",
+      "Diagnose and optimize this join: SELECT o.id, o.customer_id, oi.sku, oi.quantity, oi.unit_price FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE o.customer_id = 128;",
+      "Check why this aggregation is slow: SELECT region, COUNT(*), SUM(total_amount) FROM orders WHERE status = 'pending' GROUP BY region;"
+    ];
+
+    let sessionId = localStorage.getItem("qd_session_id") || crypto.randomUUID().slice(0, 12);
+    localStorage.setItem("qd_session_id", sessionId);
+
+    function updateSessionUI() {
+      document.getElementById("session-pill").textContent = `session: ${sessionId}`;
+    }
+
+    function renderModeButtons(mode) {
+      const v1 = document.getElementById("btn-v1");
+      const v2 = document.getElementById("btn-v2");
+      v1.className = "mode-btn" + (mode === "v1" ? " active-v1" : "");
+      v2.className = "mode-btn" + (mode === "v2" ? " active-v2" : "");
+      document.getElementById("mode-badge").textContent = `mode: ${mode}`;
+    }
+
+    async function loadHealth() {
+      try {
+        const res = await fetch("/api/health");
+        const data = await res.json();
+        renderModeButtons(data.agent_mode);
+
+        document.getElementById("db-dot").className = "dot " + (data.db_connected ? "ok" : "warn");
+        document.getElementById("db-text").textContent = data.db_connected ? "DB: connected" : "DB: disconnected";
+
+        document.getElementById("gemini-dot").className = "dot " + (data.has_gemini_key ? "ok" : "warn");
+        document.getElementById("gemini-text").textContent = data.has_gemini_key ? "Gemini: ready" : "Gemini: missing key";
+
+        document.getElementById("sentry-dot").className = "dot " + (data.has_sentry_dsn ? "ok" : "warn");
+        document.getElementById("sentry-text").textContent = data.has_sentry_dsn ? "Sentry: active" : "Sentry: no DSN";
+      } catch (e) {
+        console.error("Health check failed", e);
+      }
+    }
+
+    async function setMode(mode) {
+      const res = await fetch("/api/mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode })
+      });
+      const data = await res.json();
+      renderModeButtons(data.agent_mode);
+    }
+
+    async function newSession() {
+      await fetch("/api/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId })
+      });
+      sessionId = crypto.randomUUID().slice(0, 12);
+      localStorage.setItem("qd_session_id", sessionId);
+      updateSessionUI();
+      document.getElementById("messages").innerHTML = `
+        <div class="msg assistant">
+          <div class="msg-meta">QueryDoctor AI &bull; New Session (${sessionId})</div>
+          Started a fresh conversation session. Paste a slow SQL query to begin.
+        </div>`;
+    }
+
+    function useSample(idx) {
+      const input = document.getElementById("prompt-input");
+      input.value = SAMPLES[idx];
+      input.focus();
+    }
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function formatMarkdown(text) {
+      let html = escapeHtml(text);
+      html = html.replace(/```(\w*)\n([\s\S]*?)```/g, "<pre><code>$2</code></pre>");
+      html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+      html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      html = html.replace(/\n/g, "<br>");
+      return html;
+    }
+
+    function appendMessage(role, meta, content) {
+      const container = document.getElementById("messages");
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.innerHTML = `<div class="msg-meta">${escapeHtml(meta)}</div><div>${formatMarkdown(content)}</div>`;
+      container.appendChild(div);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function updateInspector(data) {
+      const base = data.baseline_explain;
+      const ver = data.verified_explain;
+
+      document.getElementById("m-baseline-ms").textContent = base ? `${base.execution_time_ms} ms` : "--";
+      document.getElementById("m-baseline-scan").textContent = base && base.scan_nodes ? base.scan_nodes.slice(0, 2).join(", ") : "--";
+
+      if (ver) {
+        let label = `${ver.execution_time_ms} ms`;
+        if (base && base.execution_time_ms > 0 && ver.execution_time_ms > 0) {
+          const speedup = (base.execution_time_ms / ver.execution_time_ms).toFixed(1);
+          label += ` (${speedup}x)`;
+        }
+        document.getElementById("m-verified-ms").textContent = label;
+        document.getElementById("m-verified-scan").textContent = ver.scan_nodes ? ver.scan_nodes.slice(0, 2).join(", ") : "--";
+      } else {
+        document.getElementById("m-verified-ms").textContent = "--";
+        document.getElementById("m-verified-scan").textContent = "--";
+      }
+
+      document.getElementById("recommended-sql").textContent =
+        data.recommended_index_sql || "-- No CREATE INDEX statement generated yet --";
+
+      const traceList = document.getElementById("trace-list");
+      if (!data.tool_calls || data.tool_calls.length === 0) {
+        traceList.innerHTML = `<div class="empty-state">No tool calls recorded in this turn.</div>`;
+      } else {
+        traceList.innerHTML = data.tool_calls
+          .map(tc => `
+            <div class="trace-item">
+              <div class="trace-top">
+                <span>${escapeHtml(tc.tool)}</span>
+                <span class="${tc.status === "ok" ? "badge-ok" : "badge-err"}">${escapeHtml(tc.status)}</span>
+              </div>
+              <div style="color: var(--muted);">${escapeHtml(tc.summary)}</div>
+            </div>
+          `)
+          .join("");
+      }
+    }
+
+    function copyIndexSql() {
+      const sql = document.getElementById("recommended-sql").textContent;
+      if (!sql.startsWith("--")) {
+        navigator.clipboard.writeText(sql);
+      }
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById("prompt-input");
+      const btn = document.getElementById("send-btn");
+      const message = input.value.trim();
+      if (!message) return;
+
+      appendMessage("user", `You • ${sessionId}`, message);
+      input.value = "";
+      btn.disabled = true;
+      btn.textContent = "Running...";
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId, message })
+        });
+        const rawText = await res.text();
+        let data;
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 200)}`);
+        }
+        if (!res.ok) {
+          throw new Error(data.detail || `HTTP ${res.status}`);
+        }
+        appendMessage("assistant", `QueryDoctor AI • ${data.agent_mode}`, data.reply);
+        updateInspector(data);
+      } catch (err) {
+        appendMessage("assistant", "Error", `Request failed: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Analyze";
+      }
+    }
+
+    document.getElementById("prompt-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    updateSessionUI();
+    loadHealth();
+  </script>
+</body>
+</html>

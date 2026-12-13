@@ -1,0 +1,1 @@
+"""QueryDoctor AI application package."""
