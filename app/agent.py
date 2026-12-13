@@ -17,11 +17,12 @@ from app.tools import (
 )
 from app.tracing import agent_invoke_span, set_session_conversation, set_span_attribute
 
-MODEL_NAME = "gemini-3.6-flash"
+MODEL_NAME = "gemini-3.5-flash"
 FALLBACK_MODELS = (
     "gemini-3.6-flash",
+    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
-    "gemini-3.6-flash-lite",
+    "gemini-3.1-flash-lite",
 )
 
 
@@ -34,16 +35,18 @@ def _is_transient_network_error(exc: Exception) -> bool:
 
 
 def _is_model_fallback_error(exc: Exception) -> bool:
-    """Return True if exc is a 503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED, timeout, or ServerError."""
+    """Return True if exc is a 404 NOT_FOUND, 429 RESOURCE_EXHAUSTED, 503 UNAVAILABLE, timeout, or ServerError."""
     code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-    if code in (429, 503, 504):
+    if code in (404, 429, 503, 504):
         return True
     name = type(exc).__name__
     if "ServerError" in name or "Timeout" in name:
         return True
     msg = str(exc).upper()
     return (
-        "503" in msg
+        "404" in msg
+        or "NOT_FOUND" in msg
+        or "503" in msg
         or "UNAVAILABLE" in msg
         or "429" in msg
         or "RESOURCE_EXHAUSTED" in msg
