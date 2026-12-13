@@ -15,9 +15,75 @@ from app.tools import (
     run_explain_analyze,
     verify_index_impact,
 )
-from app.tracing import agent_invoke_span, set_session_conversation
+from app.tracing import agent_invoke_span, set_session_conversation, set_span_attribute
 
-MODEL_NAME = "gemini-3.5-flash"
+MODEL_NAME = "gemini-3.6-flash"
+FALLBACK_MODELS = (
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash-lite",
+)
+
+
+def _is_transient_network_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "RemoteProtocolError" in type(exc).__name__
+        or "disconnected" in msg
+    )
+
+
+def _is_model_fallback_error(exc: Exception) -> bool:
+    """Return True if exc is a 503 UNAVAILABLE, 429 RESOURCE_EXHAUSTED, timeout, or ServerError."""
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in (429, 503, 504):
+        return True
+    name = type(exc).__name__
+    if "ServerError" in name or "Timeout" in name:
+        return True
+    msg = str(exc).upper()
+    return (
+        "503" in msg
+        or "UNAVAILABLE" in msg
+        or "429" in msg
+        or "RESOURCE_EXHAUSTED" in msg
+        or "TIMEOUT" in msg
+        or "TIMED OUT" in msg
+    )
+
+
+def _generate_with_fallback(
+    client: genai.Client,
+    history: list[types.Content],
+    config: types.GenerateContentConfig,
+    invoke_span: Any,
+) -> tuple[Any, str]:
+    """Call generate_content with a 20s timeout, fast 1s retry, and immediate model fallback."""
+    last_exc: Exception | None = None
+
+    for model_name in FALLBACK_MODELS:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=history,
+                    config=config,
+                )
+                set_span_attribute(invoke_span, "gen_ai.response.model", model_name)
+                return response, model_name
+            except Exception as exc:
+                last_exc = exc
+                if _is_transient_network_error(exc) and attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                if _is_model_fallback_error(exc):
+                    # Immediately switch to the next fallback model on 503, 429, or timeout
+                    break
+                raise
+
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No Gemini models succeeded.")
 
 SYSTEM_INSTRUCTION = """You are QueryDoctor AI, an expert PostgreSQL query performance engineer.
 Your job is to diagnose slow SQL queries, inspect database schemas, run EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON), identify sequential scans or suboptimal joins/sorts, propose optimal composite or covering CREATE INDEX statements, and verify the speedup using verify_index_impact.
@@ -93,7 +159,10 @@ def run_query_doctor(session_id: str, user_message: str) -> dict[str, Any]:
     history = _session_histories.setdefault(clean_session_id, [])
     history.append(types.Content(role="user", parts=[types.Part.from_text(text=user_message)]))
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=20000),
+    )
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_INSTRUCTION,
         tools=[inspect_schema, run_explain_analyze, verify_index_impact],
@@ -102,33 +171,15 @@ def run_query_doctor(session_id: str, user_message: str) -> dict[str, Any]:
     )
 
     reply_text = ""
-    with agent_invoke_span("QueryDoctor", conversation_id=clean_session_id):
+    with agent_invoke_span("QueryDoctor", conversation_id=clean_session_id) as invoke_span:
         try:
             for _ in range(10):
-                response = None
-                last_exc: Exception | None = None
-                for attempt in range(3):
-                    try:
-                        response = client.models.generate_content(
-                            model=MODEL_NAME,
-                            contents=history,
-                            config=config,
-                        )
-                        break
-                    except Exception as exc:
-                        last_exc = exc
-                        # Retry transient HTTP/socket disconnects (e.g. RemoteProtocolError)
-                        if attempt < 2 and (
-                            "RemoteProtocolError" in type(exc).__name__
-                            or "disconnected" in str(exc).lower()
-                            or "timeout" in str(exc).lower()
-                        ):
-                            time.sleep(0.75 * (attempt + 1))
-                            continue
-                        raise
-
-                if response is None and last_exc is not None:
-                    raise last_exc
+                response, _used_model = _generate_with_fallback(
+                    client=client,
+                    history=history,
+                    config=config,
+                    invoke_span=invoke_span,
+                )
 
                 candidate = response.candidates[0] if response.candidates else None
                 if candidate and candidate.content:

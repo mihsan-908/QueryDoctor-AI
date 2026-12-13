@@ -35,7 +35,7 @@ def init_tracing() -> bool:
     return bool(dsn)
 
 
-def _set_span_attr(span: Any, key: str, value: Any) -> None:
+def set_span_attribute(span: Any, key: str, value: Any) -> None:
     """Set a span attribute/data field across Sentry SDK 2.x and 3.x."""
     if span is None:
         return
@@ -43,6 +43,10 @@ def _set_span_attr(span: Any, key: str, value: Any) -> None:
         span.set_data(key, value)
     elif hasattr(span, "set_attribute"):
         span.set_attribute(key, value)
+
+
+def _set_span_attr(span: Any, key: str, value: Any) -> None:
+    set_span_attribute(span, key, value)
 
 
 def set_session_conversation(session_id: str) -> str:
